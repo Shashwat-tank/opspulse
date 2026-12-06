@@ -14,6 +14,7 @@ the interval excludes zero, the change is called significant.
 from __future__ import annotations
 
 from dataclasses import replace
+import gc
 from pathlib import Path
 
 import numpy as np
@@ -113,9 +114,12 @@ def run(data_dir: Path, kind: str, cfg_a: dict, cfg_b: dict, base: DetectorParam
     for i in ids:
         s = load(data_dir, *i)
         ra, rb = per_asset(s, pa, fa), per_asset(s, pb, fb)
+        name = s.name
+        del s
+        gc.collect()  # keep peak memory to one asset at a time
         rows_a.append(ra)
         rows_b.append(rb)
-        assets.append({"asset": s.name,
+        assets.append({"asset": name,
                        "a": {"alerts": ra["alerts"], "detected": ra["detected"], "anomalies": ra["anomalies"]},
                        "b": {"alerts": rb["alerts"], "detected": rb["detected"], "anomalies": rb["anomalies"]}})
     cmp = compare(rows_a, rows_b)

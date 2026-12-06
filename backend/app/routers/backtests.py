@@ -35,8 +35,11 @@ class BacktestIn(BaseModel):
     split: str = Field("eval", pattern="^(dev|eval)$")
 
 
+_one_at_a_time = threading.Lock()  # backtests are memory-heavy; never run two together
+
+
 def _run(backtest_id: int, split: str, limit: int | None) -> None:
-    with SessionLocal() as db:
+    with _one_at_a_time, SessionLocal() as db:
         b = db.get(Backtest, backtest_id)
         try:
             b.results = bt.run(settings.data_dir, b.kind, b.config_a, b.config_b, default_params(b.kind), split, limit)

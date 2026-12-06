@@ -97,10 +97,11 @@ def seed(db) -> list[Feed]:
             db.add(a)
             db.flush()
             engine.calibrate(db, a, s.baseline, default_params("server"))
+            del s.baseline
             # Start a little before the first labelled anomaly so the demo has activity early.
             first = int(np.argmax(s.labels)) if s.labels.any() else 0
             start = max(0, first - 240 - 300 * (i - 1))
-            feeds.append(Feed(a.name, "server", s.stream, s.labels, pos=start))
+            feeds.append(Feed(a.name, "server", s.stream.astype(np.float32), s.labels, pos=start))
     svc = Service(name=PUMP_SERVICE[0], description=PUMP_SERVICE[1])
     db.add(svc)
     db.flush()
@@ -120,7 +121,7 @@ def feeds_from_db(db) -> list[Feed]:
     for sname, (_, machines) in SERVICES.items():
         for i, m in enumerate(machines, 1):
             s = load_smd(settings.data_dir, m)
-            feeds.append(Feed(f"{SERVER_NAMES[sname]}-{i:02d}", "server", s.stream, s.labels,
+            feeds.append(Feed(f"{SERVER_NAMES[sname]}-{i:02d}", "server", s.stream.astype(np.float32), s.labels,
                               pos=random.randrange(0, len(s.stream) // 2)))
     for i in range(3):
         feeds.append(Feed(f"P-30{i + 1}", "pump", np.zeros((0, 8)), np.zeros(0, bool), run_idx=i * 2))

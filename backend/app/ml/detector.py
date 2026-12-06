@@ -108,7 +108,8 @@ class Detector:
         self.pca_mean, self.components = pca.mean_, pca.components_
         self.feat_scale = F[:cut].std(axis=0) + 0.05
         held = F[cut:] if cut < len(X) else F
-        s = ema(self._raw_scores(held), self.params.ema_alpha)
+        raw = np.concatenate([self._raw_scores(held[i:i + 4096]) for i in range(0, len(held), 4096)])
+        s = ema(raw, self.params.ema_alpha)
         self.baseline_scores = s  # kept in memory for threshold tuning, not saved
         self.threshold = float(np.quantile(s, self.params.quantile) * self.params.multiplier)
         self.baseline_ema = float(np.median(s))
@@ -138,11 +139,17 @@ class Detector:
             per = r[:, :d] + r[:, d:2 * d] + r[:, 2 * d:]
         return per / np.maximum(per.sum(axis=1, keepdims=True), 1e-12)
 
-    def score_series(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Smoothed scores and per-metric contributions for a whole series."""
+    def score_series(self, X: np.ndarray, chunk: int = 4096) -> tuple[np.ndarray, np.ndarray]:
+        """Smoothed scores and per-metric contributions for a whole series.
+        Works in chunks so memory stays flat on long series (small servers)."""
         F = window_features(self._z(X))
-        scores = ema(self._raw_scores(F), self.params.ema_alpha, start=self.baseline_ema)
-        return scores, self.contributions(F)
+        raw = np.empty(len(F))
+        contrib = np.empty((len(F), len(self.metrics)), dtype=np.float32)
+        for i in range(0, len(F), chunk):
+            part = F[i:i + chunk]
+            raw[i:i + chunk] = self._raw_scores(part)
+            contrib[i:i + chunk] = self.contributions(part)
+        return ema(raw, self.params.ema_alpha, start=self.baseline_ema), contrib
 
     # -- persistence ---------------------------------------------------
     def to_dict(self) -> dict:

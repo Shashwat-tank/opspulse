@@ -10,7 +10,8 @@ COPY frontend/ ./
 RUN npm run build
 
 FROM python:3.12-slim
-ENV PYTHONUNBUFFERED=1 OPSPULSE_DEMO=1
+# MALLOC_ARENA_MAX keeps glibc from holding freed memory per thread (fits 512 MB hosts).
+ENV PYTHONUNBUFFERED=1 OPSPULSE_DEMO=1 MALLOC_ARENA_MAX=2
 WORKDIR /app
 COPY backend/requirements.txt backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt
