@@ -1,0 +1,10 @@
+data/
+node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
+*.db
+*.db-shm
+*.db-wal
+.venv/
+.pytest_cache/

@@ -1,0 +1,28 @@
+# Full stack with PostgreSQL:  docker compose up --build   then open http://localhost:8000
+# (first start backfills two hours of demo data, about a minute)
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: opspulse
+      POSTGRES_PASSWORD: opspulse
+      POSTGRES_DB: opspulse
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U opspulse"]
+      interval: 3s
+      retries: 20
+  app:
+    build: .
+    environment:
+      OPSPULSE_DATABASE_URL: postgresql+psycopg://opspulse:opspulse@db:5432/opspulse
+      OPSPULSE_DEMO: "1"
+    depends_on: { db: { condition: service_healthy } }
+    ports: ["8000:8000"]
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    volumes: [./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro]
+    ports: ["9090:9090"]
+    depends_on: [app]
+volumes:
+  pgdata:

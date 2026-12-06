@@ -1,0 +1,236 @@
+"""Demo mode: a self-running fleet for the public demo and local tries.
+
+Replays held-out (eval split) data from the public datasets through the real
+ingest pipeline: 12 servers from SMD in three services, and a pump station
+whose 3 pumps cycle through SKAB test-rig runs. Time is compressed: one
+minute of server data is sent every 2 seconds.
+
+Two simulated engineers work incidents the way a team would: they
+acknowledge after a few minutes and resolve once the alerts clear, as a real
+issue or a false alarm according to the dataset's labels, so the feedback
+loop and the response-time numbers have something to show. Incidents that
+page the admin account are left for whoever is using the demo.
+
+On an empty database the last two hours are backfilled first so the
+dashboard is not blank.
+"""
+from __future__ import annotations
+
+import logging
+import random
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+import numpy as np
+from sqlalchemy import select
+
+from . import engine
+from .auth import hash_password
+from .config import settings
+from .db import SessionLocal
+from .ml.datasets import SKAB_BASELINE, SKAB_LABELS, SKAB_METRICS, SMD_METRICS, load_skab, load_smd
+from .models import Asset, Incident, OnCallShift, Service, User, utcnow
+from .settings_store import default_params
+
+log = logging.getLogger("opspulse.demo")
+
+TICK_SECONDS = 2.0
+BACKFILL = timedelta(hours=2)
+
+USERS = [("admin", "Admin (you)", "admin", "admin-demo-pass"),
+         ("priya", "Priya Natarajan", "engineer", "engineer-demo-pass"),
+         ("marcus", "Marcus Bell", "engineer", "engineer-demo-pass")]
+
+SERVICES = {
+    "Checkout API": ("Payment and order servers", ["machine-2-1", "machine-2-2", "machine-2-3", "machine-2-5"]),
+    "Search cluster": ("Query and indexing nodes", ["machine-2-9", "machine-3-6", "machine-3-10", "machine-3-1"]),
+    "Data platform": ("Batch and streaming workers", ["machine-2-6", "machine-3-4", "machine-3-3", "machine-3-7"]),
+}
+SERVER_NAMES = {"Checkout API": "checkout", "Search cluster": "search", "Data platform": "data"}
+PUMP_SERVICE = ("Pump station 3", "Water circulation pumps (test rig data)")
+PUMP_RUNS = ["valve2/0", "other/1", "valve2/1", "other/4", "valve2/2", "other/9", "valve2/3", "other/11"]
+
+
+@dataclass
+class Feed:
+    asset: str
+    kind: str
+    rows: np.ndarray
+    labels: np.ndarray
+    pos: int = 0
+    run_idx: int = 0
+    history: list = field(default_factory=list)  # (ts, label) for judging incidents
+
+
+def create_users(db) -> None:
+    for username, name, role, pw in USERS:
+        if db.scalar(select(User).where(User.username == username)) is None:
+            db.add(User(username=username, display_name=name, role=role, password_hash=hash_password(pw)))
+    db.commit()
+
+
+def _rota(db, start: datetime, days: int = 8) -> None:
+    """8-hour shifts. Primary rotates priya, marcus, admin; secondary is
+    the next person in line."""
+    people = [db.scalar(select(User).where(User.username == u)) for u in ("priya", "marcus", "admin")]
+    t = start.replace(minute=0, second=0, microsecond=0)
+    t -= timedelta(hours=t.hour % 8)
+    for i in range(days * 3):
+        s, e = t + timedelta(hours=8 * i), t + timedelta(hours=8 * (i + 1))
+        db.add(OnCallShift(user_id=people[i % 3].id, role="primary", starts_at=s, ends_at=e))
+        db.add(OnCallShift(user_id=people[(i + 1) % 3].id, role="secondary", starts_at=s, ends_at=e))
+    db.commit()
+
+
+def seed(db) -> list[Feed]:
+    feeds = []
+    for sname, (desc, machines) in SERVICES.items():
+        svc = Service(name=sname, description=desc)
+        db.add(svc)
+        db.flush()
+        for i, m in enumerate(machines, 1):
+            s = load_smd(settings.data_dir, m)
+            a = Asset(name=f"{SERVER_NAMES[sname]}-{i:02d}", kind="server", service_id=svc.id, metrics=SMD_METRICS,
+                      metric_labels={}, source=f"SMD {m} (test half)")
+            db.add(a)
+            db.flush()
+            engine.calibrate(db, a, s.baseline, default_params("server"))
+            # Start a little before the first labelled anomaly so the demo has activity early.
+            first = int(np.argmax(s.labels)) if s.labels.any() else 0
+            start = max(0, first - 240 - 300 * (i - 1))
+            feeds.append(Feed(a.name, "server", s.stream, s.labels, pos=start))
+    svc = Service(name=PUMP_SERVICE[0], description=PUMP_SERVICE[1])
+    db.add(svc)
+    db.flush()
+    for i in range(3):
+        a = Asset(name=f"P-30{i + 1}", kind="pump", service_id=svc.id, metrics=SKAB_METRICS,
+                  metric_labels=SKAB_LABELS, source="SKAB test rig")
+        db.add(a)
+        db.flush()
+        feeds.append(Feed(a.name, "pump", np.zeros((0, 8)), np.zeros(0, bool), run_idx=i * 2))
+    db.commit()
+    return feeds
+
+
+def feeds_from_db(db) -> list[Feed]:
+    """After a restart, rebuild feeds for existing demo assets (fresh positions)."""
+    feeds = []
+    for sname, (_, machines) in SERVICES.items():
+        for i, m in enumerate(machines, 1):
+            s = load_smd(settings.data_dir, m)
+            feeds.append(Feed(f"{SERVER_NAMES[sname]}-{i:02d}", "server", s.stream, s.labels,
+                              pos=random.randrange(0, len(s.stream) // 2)))
+    for i in range(3):
+        feeds.append(Feed(f"P-30{i + 1}", "pump", np.zeros((0, 8)), np.zeros(0, bool), run_idx=i * 2))
+    return feeds
+
+
+def _next_pump_run(db, feed: Feed) -> None:
+    run = PUMP_RUNS[feed.run_idx % len(PUMP_RUNS)]
+    feed.run_idx += 1
+    s = load_skab(settings.data_dir, run)
+    asset = db.scalar(select(Asset).where(Asset.name == feed.asset))
+    asset.source = f"SKAB {run}"
+    # SKAB protocol: the run's first 400 s are the baseline ("commissioning").
+    engine.calibrate(db, asset, s.baseline, default_params("pump"))
+    feed.rows, feed.labels, feed.pos = s.stream, s.labels, 0
+
+
+def tick(db, feeds: list[Feed], now: datetime) -> None:
+    batch = []
+    for f in feeds:
+        steps = 1 if f.kind == "server" else 2  # pumps sample every second
+        for k in range(steps):
+            if f.pos >= len(f.rows):
+                if f.kind == "pump":
+                    _next_pump_run(db, f)
+                else:
+                    f.pos = 0
+            ts = now - timedelta(seconds=(steps - 1 - k)) if f.kind == "pump" else now
+            batch.append({"asset": f.asset, "ts": ts, "values": dict(zip(SKAB_METRICS if f.kind == "pump" else SMD_METRICS,
+                                                                          f.rows[f.pos].tolist()))})
+            f.history.append((ts, bool(f.labels[f.pos])))
+            f.pos += 1
+        if len(f.history) > 6000:
+            del f.history[:1000]
+    engine.ingest(db, batch)
+
+
+# -- simulated engineers -----------------------------------------------
+def _was_real(feeds_by_asset: dict[str, Feed], inc: Incident, tol: timedelta) -> bool:
+    for a in inc.alerts:
+        f = feeds_by_asset.get(a.asset.name)
+        if not f:
+            continue
+        end = (a.ended_at or a.started_at) + tol
+        if any(lbl and a.started_at - tol <= ts <= end for ts, lbl in f.history):
+            return True
+    return False
+
+
+def work_incidents(db, feeds: list[Feed], now: datetime) -> None:
+    by_asset = {f.asset: f for f in feeds}
+    bots = {u.id: u for u in db.scalars(select(User).where(User.username.in_(["priya", "marcus"])))}
+    for inc in db.scalars(select(Incident).where(Incident.status != "resolved")):
+        rng = random.Random(inc.id)
+        ack_after = timedelta(minutes=rng.uniform(1, 6))
+        fix_after = timedelta(minutes=rng.uniform(2, 10))
+        if inc.assignee_id not in bots:
+            continue  # left for the person using the demo (escalates if ignored)
+        user = bots[inc.assignee_id]
+        try:
+            if inc.status == "open" and now - inc.opened_at >= ack_after:
+                engine.acknowledge(db, inc, user, at=inc.opened_at + ack_after)
+            if inc.status == "acknowledged" and inc.alerts and not any(a.is_open for a in inc.alerts):
+                cleared = max(a.ended_at for a in inc.alerts)
+                if now - cleared >= fix_after:
+                    tol = timedelta(minutes=5) if inc.alerts[0].asset.kind == "server" else timedelta(seconds=5)
+                    real = _was_real(by_asset, inc, tol)
+                    top = engine.top_metrics(inc.alerts[0].asset, inc.alerts[0], 1)[0]["label"]
+                    note = (f"Confirmed abnormal {top}; handled and verified recovery." if real
+                            else "Checked dashboards and logs: no impact found. Marking as noise.")
+                    engine.resolve(db, inc, user, "real" if real else "false_alarm", note, at=cleared + fix_after)
+        except engine.Conflict:
+            db.rollback()
+
+
+# -- runner ------------------------------------------------------------
+def _loop(feeds: list[Feed]) -> None:
+    while True:
+        started = time.monotonic()
+        try:
+            with SessionLocal() as db:
+                now = utcnow()
+                tick(db, feeds, now)
+                work_incidents(db, feeds, now)
+        except Exception:
+            log.exception("demo tick failed")
+        time.sleep(max(0.0, TICK_SECONDS - (time.monotonic() - started)))
+
+
+def start() -> None:
+    if not (settings.data_dir / "smd").exists() or not (settings.data_dir / "skab").exists():
+        log.warning("Demo mode needs the datasets: run scripts/download_data.sh")
+        return
+    with SessionLocal() as db:
+        create_users(db)
+        fresh = db.scalar(select(Service)) is None
+        if fresh:
+            now = utcnow()
+            _rota(db, now - BACKFILL - timedelta(hours=8))
+            feeds = seed(db)
+            n = int(BACKFILL.total_seconds() / TICK_SECONDS)
+            log.info("Demo: backfilling %d ticks", n)
+            t0 = time.monotonic()
+            for k in range(n):
+                ts = now - BACKFILL + timedelta(seconds=k * TICK_SECONDS)
+                tick(db, feeds, ts)
+                if k % 15 == 0:
+                    work_incidents(db, feeds, ts)
+                    engine.escalate_overdue(db, ts)
+            log.info("Demo: backfill done in %.0fs", time.monotonic() - t0)
+        else:
+            feeds = feeds_from_db(db)
+    threading.Thread(target=_loop, args=(feeds,), daemon=True, name="demo-feed").start()

@@ -1,0 +1,7 @@
+# Scrapes OpsPulse's own metrics (ingest latency, readings, alerts, API latency).
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: opspulse
+    static_configs:
+      - targets: ["app:8000"]
