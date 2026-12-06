@@ -30,7 +30,7 @@ function ConfigFields({ title, cfg, set }: { title: string; cfg: BacktestConfig;
 }
 
 export default function BacktestsPage() {
-  const { data, error, reload } = usePoll(api.backtests, 4000);
+  const { data, error, reload } = usePoll(api.backtests, 8000);
   const nav = useNavigate();
   const [name, setName] = useState("");
   const [kind, setKind] = useState<"server" | "pump">("server");

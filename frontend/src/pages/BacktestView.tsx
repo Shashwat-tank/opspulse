@@ -24,7 +24,7 @@ function CiBar({ c, better }: { c: Comparison; better: number }) {
 
 export default function BacktestPage() {
   const id = Number(useParams().id);
-  const { data: bt, error } = usePoll(() => api.backtest(id), 2500, [id]);
+  const { data: bt, error } = usePoll(() => api.backtest(id), 5000, [id]);
   if (error) return <div className="error">{error}</div>;
   if (!bt) return <p className="muted">Loading...</p>;
   const r = bt.results;

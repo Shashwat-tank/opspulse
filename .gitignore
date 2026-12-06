@@ -8,3 +8,5 @@ __pycache__/
 *.db-wal
 .venv/
 .pytest_cache/
+backend/demo_seed.db*
+backend/demo_seed.json

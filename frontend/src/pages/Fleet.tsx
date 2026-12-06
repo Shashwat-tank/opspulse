@@ -4,7 +4,7 @@ import { usePoll } from "../session";
 import { AssetStatus, RatioBar, timeAgo } from "../components/ui";
 
 export default function FleetPage() {
-  const { data, error } = usePoll(api.services, 4000);
+  const { data, error } = usePoll(api.services, 8000);
   const nav = useNavigate();
   return (
     <div className="stack">

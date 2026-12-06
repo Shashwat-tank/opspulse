@@ -5,8 +5,8 @@ import { usePoll } from "../session";
 import { ChartTip, RatioBar, SevBadge, Stat, StatusBadge, mins, pct, shortClock, timeAgo } from "../components/ui";
 
 export default function OverviewPage() {
-  const { data: o, error } = usePoll(api.overview, 4000);
-  const { data: active } = usePoll(() => api.incidents("active"), 4000);
+  const { data: o, error } = usePoll(api.overview, 8000);
+  const { data: active } = usePoll(() => api.incidents("active"), 8000);
   const nav = useNavigate();
   if (error) return <div className="error">{error}</div>;
   if (!o) return <p className="muted">Loading...</p>;

@@ -11,35 +11,46 @@ issue or a false alarm according to the dataset's labels, so the feedback
 loop and the response-time numbers have something to show. Incidents that
 page the admin account are left for whoever is using the demo.
 
-On an empty database the last hour is backfilled first (in the background) so the
-dashboard is not blank.
+On an empty database the recent past is backfilled first so the dashboard is
+not blank. The Docker image bakes that history at build time (bake()); on a
+fresh SQLite database restore_seed() copies it in and shifts its timestamps
+to the present, so a small shared CPU does no backfill at startup.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+import shutil
+import sqlite3
 import random
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import DateTime, select
 
 from . import engine
 from .auth import hash_password
 from .config import settings
-from .db import SessionLocal
+from .db import Base, SessionLocal
+from .db import engine as db_engine
 from .ml.datasets import SKAB_BASELINE, SKAB_LABELS, SKAB_METRICS, SMD_METRICS, load_skab, load_smd
 from .models import Asset, Incident, OnCallShift, Service, User, utcnow
 from .settings_store import default_params
 
 log = logging.getLogger("opspulse.demo")
 
-TICK_SECONDS = 2.0
+TICK_SECONDS = float(os.getenv("OPSPULSE_DEMO_TICK_SECONDS", "2"))  # one data minute per tick
 READY = threading.Event()  # set once the backfill is done
-BACKFILL = timedelta(minutes=int(os.getenv("OPSPULSE_DEMO_BACKFILL_MINUTES", "60")))
+BACKFILL = timedelta(minutes=int(os.getenv("OPSPULSE_DEMO_BACKFILL_MINUTES", "20")))
+
+SEED_DB = Path(os.getenv("OPSPULSE_DEMO_SEED", Path(__file__).resolve().parents[1] / "demo_seed.db"))
+SEED_STATE = SEED_DB.with_suffix(".json")
+_restored: list | None = None  # feed state from a restored seed
 
 USERS = [("admin", "Admin (you)", "admin", "admin-demo-pass"),
          ("priya", "Priya Natarajan", "engineer", "engineer-demo-pass"),
@@ -86,7 +97,8 @@ def _rota(db, start: datetime, days: int = 8) -> None:
     db.commit()
 
 
-def seed(db) -> list[Feed]:
+def seed(db, lead: int = 600) -> list[Feed]:
+    """lead: ticks of backfill; feeds start so that labelled anomalies fall inside it."""
     feeds = []
     for sname, (desc, machines) in SERVICES.items():
         svc = Service(name=sname, description=desc)
@@ -102,7 +114,7 @@ def seed(db) -> list[Feed]:
             del s.baseline
             # Start a little before the first labelled anomaly so the demo has activity early.
             first = int(np.argmax(s.labels)) if s.labels.any() else 0
-            start = max(0, first - 240 - 300 * (i - 1))
+            start = max(0, first - int(lead * (0.15 + 0.2 * (i - 1))))
             feeds.append(Feed(a.name, "server", s.stream.astype(np.float32), s.labels, pos=start))
     svc = Service(name=PUMP_SERVICE[0], description=PUMP_SERVICE[1])
     db.add(svc)
@@ -220,25 +232,95 @@ def _setup_and_run() -> None:
         log.exception("Demo setup failed")
 
 
+def _backfill(db, now: datetime, span: timedelta) -> list[Feed]:
+    create_users(db)
+    _rota(db, now - span - timedelta(hours=8))
+    n = int(span.total_seconds() / TICK_SECONDS)
+    feeds = seed(db, n)
+    log.info("Demo: backfilling %d ticks", n)
+    t0 = time.monotonic()
+    for k in range(n):
+        ts = now - span + timedelta(seconds=k * TICK_SECONDS)
+        tick(db, feeds, ts)
+        if k % 15 == 0:
+            work_incidents(db, feeds, ts)
+            engine.escalate_overdue(db, ts)
+        if k % 300 == 299:
+            engine.prune(db)
+    log.info("Demo: backfill done in %.0fs", time.monotonic() - t0)
+    return feeds
+
+
+def bake(span: timedelta) -> None:
+    """Build time: write the backfilled demo database and the feed state."""
+    Base.metadata.create_all(db_engine)
+    with SessionLocal() as db:
+        now = utcnow()
+        feeds = _backfill(db, now, span)
+    state = {"baked_at": now.isoformat(), "feeds": [
+        {"asset": f.asset, "kind": f.kind, "pos": f.pos, "run_idx": f.run_idx,
+         "true_ts": [ts.isoformat() for ts, lbl in f.history if lbl]} for f in feeds]}
+    SEED_STATE.write_text(json.dumps(state))
+
+
+def restore_seed() -> bool:
+    """Startup, before the first connection: copy the baked database into an
+    empty SQLite location and move its timestamps to the present."""
+    global _restored
+    url = settings.database_url
+    if not url.startswith("sqlite:///") or not SEED_DB.exists() or not SEED_STATE.exists():
+        return False
+    target = Path(url.removeprefix("sqlite:///"))
+    if target.exists() and target.stat().st_size > 0:
+        return False
+    state = json.loads(SEED_STATE.read_text())
+    shift = utcnow() - datetime.fromisoformat(state["baked_at"])
+    tmp = target.with_suffix(".restoring")
+    shutil.copyfile(SEED_DB, tmp)
+    con = sqlite3.connect(tmp)
+
+    def move(v):
+        return None if v is None else (datetime.fromisoformat(v) + shift).strftime("%Y-%m-%d %H:%M:%S.%f")
+    con.create_function("move_ts", 1, move, deterministic=True)
+    for table in Base.metadata.sorted_tables:
+        cols = [c.name for c in table.columns if isinstance(c.type, DateTime)]
+        if cols:
+            con.execute(f"UPDATE {table.name} SET " + ", ".join(f"{c} = move_ts({c})" for c in cols))
+    con.commit()
+    con.close()
+    tmp.replace(target)
+    db_engine.dispose()
+    for f in state["feeds"]:
+        f["true_ts"] = [datetime.fromisoformat(t) + shift for t in f["true_ts"]]
+    _restored = state["feeds"]
+    log.info("Demo: restored baked history (shifted by %s)", shift)
+    return True
+
+
+def _feeds_from_state(db, saved: list[dict]) -> list[Feed]:
+    machines = {f"{SERVER_NAMES[s]}-{i:02d}": m for s, (_, ms) in SERVICES.items() for i, m in enumerate(ms, 1)}
+    feeds = []
+    for f in saved:
+        feed = Feed(f["asset"], f["kind"], np.zeros((0, 8)), np.zeros(0, bool), pos=f["pos"], run_idx=f["run_idx"])
+        if f["kind"] == "server":
+            s = load_smd(settings.data_dir, machines[f["asset"]])
+            feed.rows, feed.labels = s.stream.astype(np.float32), s.labels
+        elif f["run_idx"] > 0:
+            s = load_skab(settings.data_dir, PUMP_RUNS[(f["run_idx"] - 1) % len(PUMP_RUNS)])
+            feed.rows, feed.labels = s.stream, s.labels
+        feed.history = [(t, True) for t in f["true_ts"]]
+        feeds.append(feed)
+    return feeds
+
+
 def _setup_and_run_inner() -> None:
     with SessionLocal() as db:
-        create_users(db)
-        fresh = db.scalar(select(Service)) is None
-        if fresh:
-            now = utcnow()
-            _rota(db, now - BACKFILL - timedelta(hours=8))
-            feeds = seed(db)
-            n = int(BACKFILL.total_seconds() / TICK_SECONDS)
-            log.info("Demo: backfilling %d ticks", n)
-            t0 = time.monotonic()
-            for k in range(n):
-                ts = now - BACKFILL + timedelta(seconds=k * TICK_SECONDS)
-                tick(db, feeds, ts)
-                if k % 15 == 0:
-                    work_incidents(db, feeds, ts)
-                    engine.escalate_overdue(db, ts)
-            log.info("Demo: backfill done in %.0fs", time.monotonic() - t0)
+        if _restored is not None:
+            feeds = _feeds_from_state(db, _restored)
+        elif db.scalar(select(Service)) is None:
+            feeds = _backfill(db, utcnow(), BACKFILL)
         else:
+            create_users(db)
             feeds = feeds_from_db(db)
     READY.set()
     _loop(feeds)

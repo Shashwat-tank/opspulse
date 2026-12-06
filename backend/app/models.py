@@ -52,7 +52,7 @@ class Asset(Base):
     service_id: Mapped[int] = mapped_column(ForeignKey("services.id"))
     metrics: Mapped[list] = mapped_column(JSON)          # metric keys, in order
     metric_labels: Mapped[dict] = mapped_column(JSON, default=dict)
-    detector: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    detector: Mapped[dict | None] = mapped_column(JSON, nullable=True, deferred=True)  # large; loaded on use
     base_threshold: Mapped[float] = mapped_column(Float, default=0.0)
     threshold: Mapped[float] = mapped_column(Float, default=0.0)  # raised by false-alarm feedback
     status: Mapped[str] = mapped_column(String(20), default="learning")
@@ -67,7 +67,7 @@ class Asset(Base):
 class Reading(Base):
     """One timestamped set of metric values, with the detector's verdict."""
     __tablename__ = "readings"
-    __table_args__ = (Index("ix_readings_asset_ts", "asset_id", "ts"),)
+    __table_args__ = (Index("ix_readings_asset_ts", "asset_id", "ts"), Index("ix_readings_ts", "ts"))
     id: Mapped[int] = mapped_column(primary_key=True)
     asset_id: Mapped[int] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"))
     ts: Mapped[datetime] = mapped_column(DateTime)

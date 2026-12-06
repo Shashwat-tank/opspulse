@@ -10,7 +10,7 @@ function toLocalInput(d: Date) {
 
 export default function OnCallPage() {
   const { me } = useSession();
-  const { data, error, reload } = usePoll(api.oncall, 15000);
+  const { data, error, reload } = usePoll(api.oncall, 30000);
   const [users, setUsers] = useState<User[]>([]);
   const [form, setForm] = useState({ user_id: 0, role: "primary", starts_at: "", ends_at: "" });
   const [msg, setMsg] = useState<string | null>(null);

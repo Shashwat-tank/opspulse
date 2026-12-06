@@ -68,8 +68,8 @@ function AlertChart({ s }: { s: AlertSeries }) {
 export default function IncidentPage() {
   const id = Number(useParams().id);
   const { me } = useSession();
-  const { data: inc, error, setData, reload } = usePoll(() => api.incident(id), 4000, [id]);
-  const { data: series } = usePoll(() => api.incidentSeries(id), 6000, [id]);
+  const { data: inc, error, setData, reload } = usePoll(() => api.incident(id), 8000, [id]);
+  const { data: series } = usePoll(() => api.incidentSeries(id), 12000, [id]);
   const [users, setUsers] = useState<User[]>([]);
   const [note, setNote] = useState("");
   const [resolution, setResolution] = useState<Resolution>("real");

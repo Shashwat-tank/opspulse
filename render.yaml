@@ -9,3 +9,7 @@ services:
     envVars:
       - key: OPSPULSE_DEMO
         value: "1"
+      - key: OPSPULSE_DEMO_TICK_SECONDS
+        value: "3"
+      - key: OPSPULSE_DEMO_BACKFILL_MINUTES
+        value: "20"

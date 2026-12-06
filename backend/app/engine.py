@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 
 import numpy as np
 from sqlalchemy import delete, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from . import telemetry
 from .config import settings
@@ -30,6 +30,7 @@ log = logging.getLogger("opspulse.engine")
 
 GROUP_WINDOW = timedelta(minutes=30)  # alerts this close in one service share an incident
 KEEP_READINGS = 3000                  # per asset; older readings are pruned
+FLUSH_EVERY = 10                      # open-alert stats are written every N points
 _lock = threading.RLock()
 
 
@@ -43,6 +44,14 @@ class _Live:
     alert_id: int | None = None
     contrib_run: list = field(default_factory=list)
     last_ts: datetime | None = None
+    # Open-alert stats are kept here and written to the database in batches
+    # (every FLUSH_EVERY points and on close) rather than on every reading.
+    peak: float = 0.0
+    csum: np.ndarray | None = None
+    n_points: int = 0
+    incident_id: int | None = None
+    band: int = 0
+    pending: int = 0
 
 
 _live: dict[int, _Live] = {}
@@ -76,10 +85,10 @@ def calibrate(db: Session, asset: Asset, baseline: np.ndarray, params: DetectorP
 
 
 def _live_for(db: Session, asset: Asset) -> _Live | None:
-    if asset.detector is None:
-        return None
     st = _live.get(asset.id)
     if st is None:
+        if asset.detector is None:
+            return None
         det = Detector.from_dict(asset.detector)
         stream = StreamState(det, last_ema=asset.last_score)
         recent = db.scalars(select(Reading).where(Reading.asset_id == asset.id)
@@ -89,7 +98,7 @@ def _live_for(db: Session, asset: Asset) -> _Live | None:
         st = _Live(det, stream)
         open_alert = db.scalar(select(Alert).where(Alert.asset_id == asset.id, Alert.is_open))
         if open_alert:
-            st.alert_id = open_alert.id
+            _load_alert(st, open_alert)
         _live[asset.id] = st
     st.detector.threshold = asset.threshold
     return st
@@ -114,7 +123,9 @@ def ingest(db: Session, readings: list[dict]) -> dict:
     accepted, rejected = 0, []
     with _lock, telemetry.INGEST_SECONDS.time():
         names = {r["asset"] for r in readings}
-        assets = {a.name: a for a in db.scalars(select(Asset).where(Asset.name.in_(names)))}
+        # The detector JSON is large; it is only needed to rebuild live state.
+        assets = {a.name: a for a in db.scalars(select(Asset).options(defer(Asset.detector), defer(Asset.metric_labels))
+                                                .where(Asset.name.in_(names)))}
         for i, r in enumerate(readings):
             asset = assets.get(r["asset"])
             if asset is None:
@@ -156,13 +167,15 @@ def _process(db: Session, asset: Asset, ts: datetime, values: list[float]) -> No
         if st.alert_id is None and st.above >= p.min_len:
             _open_alert(db, asset, st, score)
         elif st.alert_id is not None:
-            _extend_alert(db, st, score, contrib)
+            _extend_alert(db, st, score, contrib, asset.threshold)
     else:
         st.above = 0
         if st.alert_id is not None:
             st.below += 1
-            _extend_alert(db, st, score, contrib)
+            _extend_alert(db, st, score, contrib, asset.threshold)
             if st.below >= p.gap:
+                if st.pending:
+                    _flush_alert(db, st)
                 _close_open_alert(db, asset, ts)
                 st.alert_id, st.below = None, 0
     asset.status = "anomalous" if st.alert_id is not None else "ok"
@@ -174,23 +187,48 @@ def _open_alert(db: Session, asset: Asset, st: _Live, score: float) -> None:
                   peak_score=score, contrib_sum=c.tolist(), n_points=len(st.contrib_run), is_open=True)
     db.add(alert)
     db.flush()
-    st.alert_id = alert.id
     telemetry.ALERTS.inc()
     _attach_to_incident(db, asset, alert, now=st.last_ts)
+    _load_alert(st, alert)
 
 
-def _extend_alert(db: Session, st: _Live, score: float, contrib: np.ndarray) -> None:
+def _band(ratio: float) -> int:
+    return 2 if ratio >= 20 else 1 if ratio >= 3 else 0
+
+
+def _load_alert(st: _Live, alert: Alert) -> None:
+    st.alert_id, st.peak, st.n_points = alert.id, alert.peak_score, alert.n_points
+    st.csum = np.array(alert.contrib_sum, float)
+    st.incident_id = alert.incident_id
+    st.band = _band(alert.peak_score / alert.threshold if alert.threshold > 0 else 1)
+    st.pending = 0
+
+
+def _flush_alert(db: Session, st: _Live) -> Alert | None:
     alert = db.get(Alert, st.alert_id)
     if alert is None:
         st.alert_id = None
-        return
-    alert.peak_score = max(alert.peak_score, score)
-    alert.contrib_sum = (np.array(alert.contrib_sum) + contrib).tolist()
-    alert.n_points += 1
-    if alert.incident_id:
-        inc = db.get(Incident, alert.incident_id)
-        if inc and inc.status != "resolved":
-            _raise_severity(db, inc, st.last_ts)
+        return None
+    alert.peak_score, alert.n_points = st.peak, st.n_points
+    alert.contrib_sum = st.csum.tolist()
+    st.pending = 0
+    return alert
+
+
+def _extend_alert(db: Session, st: _Live, score: float, contrib: np.ndarray, threshold: float) -> None:
+    st.peak = max(st.peak, score)
+    st.csum = st.csum + contrib
+    st.n_points += 1
+    st.pending += 1
+    band = _band(st.peak / threshold if threshold > 0 else 1)
+    if band > st.band or st.pending >= FLUSH_EVERY:
+        alert = _flush_alert(db, st)
+        if alert is not None and band > st.band and st.incident_id:
+            inc = db.get(Incident, st.incident_id)
+            if inc and inc.status != "resolved":
+                db.flush()
+                _raise_severity(db, inc, st.last_ts)
+        st.band = max(st.band, band)
 
 
 def _close_open_alert(db: Session, asset: Asset, ts: datetime) -> None:

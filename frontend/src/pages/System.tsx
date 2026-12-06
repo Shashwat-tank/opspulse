@@ -5,7 +5,7 @@ import { Stat } from "../components/ui";
 const ms = (v: number | null) => (v == null ? "n/a" : `${v.toFixed(1)} ms`);
 
 export default function SystemPage() {
-  const { data: s, error } = usePoll(api.system, 3000);
+  const { data: s, error } = usePoll(api.system, 6000);
   if (error) return <div className="error">{error}</div>;
   if (!s) return <p className="muted">Loading...</p>;
   return (

@@ -42,6 +42,9 @@ async def _housekeeping():
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    if settings.demo_mode:
+        from . import demo
+        demo.restore_seed()  # baked demo history, if any (before the first connection)
     Base.metadata.create_all(db_engine)
     tasks = [asyncio.create_task(_housekeeping())]
     if settings.demo_mode:

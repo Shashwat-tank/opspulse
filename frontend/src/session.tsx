@@ -36,7 +36,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!me) return;
-    const id = window.setInterval(refresh, 5_000);
+    const id = window.setInterval(refresh, 15_000);
     return () => window.clearInterval(id);
   }, [me, refresh]);
 

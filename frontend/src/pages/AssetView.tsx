@@ -8,8 +8,8 @@ import { AssetStatus, ChartTip, clock, dateTime, timeAgo } from "../components/u
 export default function AssetPage() {
   const id = Number(useParams().id);
   const { me } = useSession();
-  const { data: a, error, reload } = usePoll(() => api.asset(id), 4000, [id]);
-  const { data: r } = usePoll(() => api.readings(id, 400), 3000, [id]);
+  const { data: a, error, reload } = usePoll(() => api.asset(id), 8000, [id]);
+  const { data: r } = usePoll(() => api.readings(id, 400), 6000, [id]);
   const [metric, setMetric] = useState(0);
   const [msg, setMsg] = useState<string | null>(null);
 

@@ -8,7 +8,7 @@ const TABS = [["active", "Active"], ["open", "Unacknowledged"], ["resolved", "Re
 
 export default function IncidentsPage() {
   const [tab, setTab] = useState<string>("active");
-  const { data, error } = usePoll(() => api.incidents(tab || undefined), 4000, [tab]);
+  const { data, error } = usePoll(() => api.incidents(tab || undefined), 8000, [tab]);
   const nav = useNavigate();
   return (
     <div className="stack">
