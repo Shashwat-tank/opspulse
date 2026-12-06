@@ -25,6 +25,10 @@ async def _housekeeping():
     while True:
         await asyncio.sleep(15)
         ticks += 1
+        if settings.demo_mode:
+            from . import demo
+            if not demo.READY.is_set():
+                continue  # backfill sets its own escalation times
         try:
             with SessionLocal() as db:
                 n = await asyncio.to_thread(engine.escalate_overdue, db)

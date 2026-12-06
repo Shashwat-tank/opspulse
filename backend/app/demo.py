@@ -38,6 +38,7 @@ from .settings_store import default_params
 log = logging.getLogger("opspulse.demo")
 
 TICK_SECONDS = 2.0
+READY = threading.Event()  # set once the backfill is done
 BACKFILL = timedelta(minutes=int(os.getenv("OPSPULSE_DEMO_BACKFILL_MINUTES", "60")))
 
 USERS = [("admin", "Admin (you)", "admin", "admin-demo-pass"),
@@ -239,6 +240,7 @@ def _setup_and_run_inner() -> None:
             log.info("Demo: backfill done in %.0fs", time.monotonic() - t0)
         else:
             feeds = feeds_from_db(db)
+    READY.set()
     _loop(feeds)
 
 
