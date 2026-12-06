@@ -11,12 +11,13 @@ issue or a false alarm according to the dataset's labels, so the feedback
 loop and the response-time numbers have something to show. Incidents that
 page the admin account are left for whoever is using the demo.
 
-On an empty database the last two hours are backfilled first so the
+On an empty database the last hour is backfilled first (in the background) so the
 dashboard is not blank.
 """
 from __future__ import annotations
 
 import logging
+import os
 import random
 import threading
 import time
@@ -37,7 +38,7 @@ from .settings_store import default_params
 log = logging.getLogger("opspulse.demo")
 
 TICK_SECONDS = 2.0
-BACKFILL = timedelta(hours=2)
+BACKFILL = timedelta(minutes=int(os.getenv("OPSPULSE_DEMO_BACKFILL_MINUTES", "60")))
 
 USERS = [("admin", "Admin (you)", "admin", "admin-demo-pass"),
          ("priya", "Priya Natarajan", "engineer", "engineer-demo-pass"),
@@ -211,10 +212,14 @@ def _loop(feeds: list[Feed]) -> None:
         time.sleep(max(0.0, TICK_SECONDS - (time.monotonic() - started)))
 
 
-def start() -> None:
-    if not (settings.data_dir / "smd").exists() or not (settings.data_dir / "skab").exists():
-        log.warning("Demo mode needs the datasets: run scripts/download_data.sh")
-        return
+def _setup_and_run() -> None:
+    try:
+        _setup_and_run_inner()
+    except Exception:
+        log.exception("Demo setup failed")
+
+
+def _setup_and_run_inner() -> None:
     with SessionLocal() as db:
         create_users(db)
         fresh = db.scalar(select(Service)) is None
@@ -234,4 +239,13 @@ def start() -> None:
             log.info("Demo: backfill done in %.0fs", time.monotonic() - t0)
         else:
             feeds = feeds_from_db(db)
-    threading.Thread(target=_loop, args=(feeds,), daemon=True, name="demo-feed").start()
+    _loop(feeds)
+
+
+def start() -> None:
+    """Runs in a background thread so the web server answers (and passes
+    health checks) right away, even on a slow shared CPU."""
+    if not (settings.data_dir / "smd").exists() or not (settings.data_dir / "skab").exists():
+        log.warning("Demo mode needs the datasets: python -m scripts.download_data")
+        return
+    threading.Thread(target=_setup_and_run, daemon=True, name="demo").start()

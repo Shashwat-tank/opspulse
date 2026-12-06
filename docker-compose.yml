@@ -1,5 +1,5 @@
 # Full stack with PostgreSQL:  docker compose up --build   then open http://localhost:8000
-# (first start backfills two hours of demo data, about a minute)
+# (on first start, an hour of demo history is backfilled in the background)
 services:
   db:
     image: postgres:16-alpine
