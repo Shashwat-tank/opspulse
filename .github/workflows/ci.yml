@@ -108,7 +108,7 @@ jobs:
           key=$(sudo sed -n 's/^OPSPULSE_INGEST_KEY=//p' /etc/opspulse/secrets.env)
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Api-Key: wrong' -H 'content-type: application/json' -d '{"readings":[]}' http://127.0.0.1:8000/api/ingest)" = 401
           curl -sf -X POST -H "X-Api-Key: $key" -H 'content-type: application/json' -d '{"readings":[]}' http://127.0.0.1:8000/api/ingest
-          sudo test "$(stat -c '%U' /var/lib/opspulse/opspulse.db)" = opspulse
+          test "$(sudo stat -c '%U' /var/lib/opspulse/opspulse.db)" = opspulse  # dir is 0750, so stat needs root
           systemd-analyze security opspulse --no-pager | tail -1
       - name: Reinstall keeps the generated key
         run: |
