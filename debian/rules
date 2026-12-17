@@ -1,0 +1,46 @@
+#!/usr/bin/make -f
+# OpsPulse needs newer scikit-learn, pandas and FastAPI than Ubuntu LTS
+# archives carry, so the package bundles a virtualenv (the dh-virtualenv
+# approach) built against the target release's own /usr/bin/python3.
+
+export DH_VERBOSE = 1
+export PIP_DISABLE_PIP_VERSION_CHECK = 1
+export PYTHONDONTWRITEBYTECODE = 1
+
+PKG     := $(CURDIR)/debian/opspulse
+PREFIX  := /usr/lib/opspulse
+PYVER   := $(shell /usr/bin/python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+
+%:
+	dh $@
+
+override_dh_auto_configure override_dh_auto_build override_dh_auto_test:
+	# Nothing to configure or compile; tests run in CI before packaging.
+
+override_dh_auto_install:
+	/usr/bin/python3 -m venv $(PKG)$(PREFIX)/venv
+	$(PKG)$(PREFIX)/venv/bin/python -m pip install --no-cache-dir --no-compile \
+		-r backend/requirements.txt
+	# The venv was created inside the build tree: point every path at $(PREFIX).
+	grep -rlI --null "$(PKG)" $(PKG)$(PREFIX)/venv | xargs -0 -r sed -i "s|$(PKG)||g"
+	# Application code, tuned model settings and (if built) the dashboard.
+	install -d $(PKG)$(PREFIX)/backend $(PKG)$(PREFIX)/models
+	cp -r backend/app $(PKG)$(PREFIX)/backend/
+	cp models/evaluation.json $(PKG)$(PREFIX)/models/
+	if [ -f frontend/dist/index.html ]; then \
+		install -d $(PKG)$(PREFIX)/frontend && cp -r frontend/dist $(PKG)$(PREFIX)/frontend/; \
+	fi
+	# Trim what a running service never needs: pip, bundled test suites, caches.
+	$(PKG)$(PREFIX)/venv/bin/python -m pip uninstall -y -q pip
+	find $(PKG)$(PREFIX)/venv -path '*/site-packages/*' -type d \( -name tests -o -name test \) -prune -exec rm -rf {} +
+	find $(PKG)$(PREFIX) -name __pycache__ -type d -prune -exec rm -rf {} +
+	# Bytecode is compiled on the target in postinst, as py3compile does.
+	install -D -m 0644 debian/opspulse.env $(PKG)/etc/opspulse/opspulse.env
+
+override_dh_gencontrol:
+	# The venv links to /usr/bin/python3.X, so depend on that exact version.
+	dh_gencontrol -- -Vopspulse:Python="python$(PYVER)"
+
+# Wheels from PyPI ship prebuilt, self-contained shared objects:
+# do not strip them or compute shlib dependencies from them.
+override_dh_strip override_dh_dwz override_dh_shlibdeps override_dh_makeshlibs:

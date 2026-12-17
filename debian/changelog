@@ -1,0 +1,7 @@
+opspulse (1.0.0) unstable; urgency=medium
+
+  * First Debian package: bundled virtualenv under /opt/opspulse, systemd
+    unit running as the opspulse system user, state in /var/lib/opspulse,
+    configuration in /etc/opspulse.
+
+ -- Shashwat Tank <135801342+Shashwat-tank@users.noreply.github.com>  Thu, 17 Dec 2026 06:45:00 +0000

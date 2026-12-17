@@ -1,0 +1,34 @@
+[Unit]
+Description=OpsPulse anomaly detection and incident triage API
+Documentation=https://github.com/Shashwat-tank/opspulse
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=opspulse
+Group=opspulse
+EnvironmentFile=/etc/opspulse/opspulse.env
+EnvironmentFile=-/etc/opspulse/secrets.env
+Environment=PYTHONUNBUFFERED=1 MALLOC_ARENA_MAX=2
+WorkingDirectory=/usr/lib/opspulse/backend
+ExecStart=/usr/lib/opspulse/venv/bin/python -m uvicorn app.main:app --host ${OPSPULSE_HOST} --port ${OPSPULSE_PORT}
+Restart=on-failure
+RestartSec=5
+
+# State lives in /var/lib/opspulse; everything else is read-only.
+StateDirectory=opspulse
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
