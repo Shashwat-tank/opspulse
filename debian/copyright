@@ -1,0 +1,20 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: opspulse
+Source: https://github.com/Shashwat-tank/opspulse
+
+Files: *
+Copyright: 2026 Shashwat Tank
+License: all-rights-reserved
+ No licence has been granted for this software. All rights reserved.
+
+Files: debian/*
+Copyright: 2026 Shashwat Tank
+License: all-rights-reserved
+ No licence has been granted for this software. All rights reserved.
+
+Comment:
+ The virtual environment under /usr/lib/opspulse/venv bundles third-party
+ Python packages from PyPI (FastAPI, Uvicorn, SQLAlchemy, Pydantic,
+ scikit-learn, NumPy, pandas, prometheus-client, psycopg and their
+ dependencies). Each keeps its own licence, recorded in its
+ *.dist-info directory inside the virtual environment.

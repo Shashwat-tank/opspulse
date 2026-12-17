@@ -1,0 +1,13 @@
+# /usr/lib/opspulse/venv is a virtualenv of prebuilt PyPI wheels (see
+# debian/rules for why). Those wheels ship their own self-contained,
+# already-optimised shared objects (manylinux), entry-point scripts that
+# point at the venv interpreter, and vendored test data.
+opspulse: unstripped-binary-or-object [usr/lib/opspulse/venv/*]
+opspulse: library-not-linked-against-libc [usr/lib/opspulse/venv/*]
+opspulse: shared-library-lacks-prerequisites [usr/lib/opspulse/venv/*]
+opspulse: embedded-library *[usr/lib/opspulse/venv/*]
+opspulse: wrong-path-for-interpreter *[usr/lib/opspulse/venv/bin/*]
+opspulse: unusual-interpreter *[usr/lib/opspulse/venv/*]
+opspulse: script-not-executable [usr/lib/opspulse/venv/*]
+opspulse: python3-script-but-no-python3-dep *[usr/lib/opspulse/venv/*]
+opspulse: missing-dependency-on-libc *

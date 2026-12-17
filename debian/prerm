@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+#DEBHELPER#
+
+# Remove the bytecode postinst generated, so dpkg can remove the directories.
+if [ -d /usr/lib/opspulse ]; then
+    find /usr/lib/opspulse -name __pycache__ -type d -prune -exec rm -rf {} +
+fi
+
+exit 0

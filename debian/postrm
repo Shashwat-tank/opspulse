@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "purge" ]; then
+    rm -f /etc/opspulse/secrets.env
+    rmdir /etc/opspulse 2>/dev/null || true
+    rm -rf /var/lib/opspulse
+    # The opspulse system user is kept, as Debian policy recommends.
+fi
+
+#DEBHELPER#
+
+exit 0

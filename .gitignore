@@ -10,3 +10,10 @@ __pycache__/
 .pytest_cache/
 backend/demo_seed.db*
 backend/demo_seed.json
+dist-deb/
+debian/.debhelper/
+debian/opspulse/
+debian/files
+debian/*.substvars
+debian/debhelper-build-stamp
+debian/*.log

@@ -1,0 +1,26 @@
+Source: opspulse
+Section: admin
+Priority: optional
+Maintainer: Shashwat Tank <135801342+Shashwat-tank@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13),
+               python3 (>= 3.10),
+               python3-venv
+Standards-Version: 4.6.2
+Homepage: https://github.com/Shashwat-tank/opspulse
+Rules-Requires-Root: no
+
+Package: opspulse
+Architecture: any
+Depends: ${misc:Depends},
+         python3,
+         ${opspulse:Python},
+         adduser
+Description: anomaly detection and incident triage service
+ OpsPulse ingests server and equipment metrics over an HTTP API, scores
+ them with per-asset anomaly detectors, groups alerts into incidents,
+ and pages an on-call rota with timed escalation. It exposes Prometheus
+ metrics at /metrics and serves its web dashboard when built with it.
+ .
+ The package installs a self-contained Python virtual environment under
+ /usr/lib/opspulse and runs the API as the opspulse system user through a
+ hardened systemd unit.

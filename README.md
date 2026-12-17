@@ -79,7 +79,7 @@ Reproduce: `python -m scripts.download_data && python -m app.ml.train` (about 30
 - **Incident workflow.** Every state change is versioned (optimistic concurrency) and written to an append-only timeline. Escalation runs in a background task.
 - **Backtest statistics.** Paired bootstrap over assets (2,000 resamples): the same asset under A and B, so asset-to-asset variation does not swamp the effect.
 - **Security.** Users sign in with PBKDF2-hashed passwords and bearer tokens. Collectors use a separate ingest key compared in constant time. Admin-only routes cover services, assets, calibration and the rota.
-- **Tests.** 23 pytest tests cover streaming vs batch equivalence, detection and likely cause on synthetic data, alert debounce, the feedback loop, metrics, ingestion auth and validation, incident grouping and paging, version conflicts, escalation, on-call overlaps, recalibration, pruning, Prometheus output, backtests, and a real pump run. CI runs them on SQLite and PostgreSQL, re-runs the model evaluation, and builds the frontend.
+- **Tests.** 23 pytest tests cover streaming vs batch equivalence, detection and likely cause on synthetic data, alert debounce, the feedback loop, metrics, ingestion auth and validation, incident grouping and paging, version conflicts, escalation, on-call overlaps, recalibration, pruning, Prometheus output, backtests, and a real pump run. CI runs them on Ubuntu 22.04 and 24.04 with Python 3.10 to 3.13 and against PostgreSQL 14 and 16 (the versions each Ubuntu LTS ships), re-runs the model evaluation, builds the frontend, and builds, installs and purges the Debian package on both releases.
 
 ## Demo mode
 
@@ -104,6 +104,23 @@ cd backend && python -m pytest -q
 # Everything in containers, with PostgreSQL and Prometheus
 docker compose up --build                # app on :8000, Prometheus on :9090
 ```
+
+### As a Debian package (Ubuntu 22.04 / 24.04)
+
+```bash
+cd frontend && npm ci && npm run build && cd ..   # optional: bundle the dashboard
+sudo apt-get install build-essential debhelper python3-venv
+dpkg-buildpackage -us -uc -b
+sudo apt-get install ../opspulse_*_amd64.deb      # starts opspulse.service on 127.0.0.1:8000
+```
+
+The package builds a virtualenv in `/usr/lib/opspulse` against the release's own `/usr/bin/python3` (Ubuntu's archive scikit-learn and pandas are too old for OpsPulse, so they are bundled, as dh-virtualenv does) and depends on that exact Python version. Installing it:
+
+- creates the `opspulse` system user and runs the API as that user from a hardened systemd unit (`ProtectSystem=strict`, `NoNewPrivileges`, private `/tmp`), with state in `/var/lib/opspulse` via `StateDirectory=`;
+- installs `/etc/opspulse/opspulse.env` as a conffile (bind address, database URL, escalation time) and generates a random ingest key once in `/etc/opspulse/secrets.env` (`root:opspulse`, mode 0640), kept across upgrades;
+- byte-compiles the environment in `postinst`, as `py3compile` does, and removes the bytecode in `prerm`.
+
+`apt purge opspulse` removes the configuration and state; the system user is kept, as Debian policy recommends. CI builds the package on both LTS releases, gates on lintian (24.04), then installs it with apt, checks the service, the dashboard, metrics and ingest auth, reinstalls to confirm the key survives, and purges.
 
 Send your own data: create a service and asset (admin API), upload a baseline with `POST /api/assets/{name}/baseline`, then stream readings with `scripts/send_readings.py` or any HTTP client.
 

@@ -66,3 +66,65 @@ jobs:
         with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
       - run: npm ci
       - run: npm run build
+  deb:
+    # Build the Debian package against each LTS release's own Python, then
+    # install it with apt on that runner and check it as a systemd service.
+    name: .deb (${{ matrix.os }})
+    needs: backend
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - name: Build the dashboard
+        working-directory: frontend
+        run: npm ci && npm run build
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends build-essential debhelper python3-venv lintian
+      - name: Build package
+        run: |
+          dpkg-buildpackage -us -uc -b
+          mkdir -p dist-deb && mv ../opspulse_*.deb dist-deb/ && ls -l dist-deb
+      - name: Lintian (gating)
+        if: matrix.os == 'ubuntu-24.04'
+        run: lintian --fail-on error,warning dist-deb/opspulse_*.deb
+      - name: Lintian (report only; 22.04's older lintian reads overrides differently)
+        if: matrix.os == 'ubuntu-22.04'
+        run: lintian dist-deb/opspulse_*.deb || true
+      - name: Install with apt and check the service
+        run: |
+          sudo apt-get install -y ./dist-deb/opspulse_*.deb
+          systemctl is-enabled opspulse
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8000/api/health && break; sleep 1; done
+          systemctl is-active opspulse
+          curl -sf http://127.0.0.1:8000/ -o /dev/null
+          curl -sf http://127.0.0.1:8000/metrics | grep -q opspulse_
+          key=$(sudo sed -n 's/^OPSPULSE_INGEST_KEY=//p' /etc/opspulse/secrets.env)
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Api-Key: wrong' -H 'content-type: application/json' -d '{"readings":[]}' http://127.0.0.1:8000/api/ingest)" = 401
+          curl -sf -X POST -H "X-Api-Key: $key" -H 'content-type: application/json' -d '{"readings":[]}' http://127.0.0.1:8000/api/ingest
+          sudo test "$(stat -c '%U' /var/lib/opspulse/opspulse.db)" = opspulse
+          systemd-analyze security opspulse --no-pager | tail -1
+      - name: Reinstall keeps the generated key
+        run: |
+          before=$(sudo sha256sum /etc/opspulse/secrets.env)
+          sudo apt-get install -y --reinstall ./dist-deb/opspulse_*.deb
+          test "$before" = "$(sudo sha256sum /etc/opspulse/secrets.env)"
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8000/api/health && break; sleep 1; done
+      - name: Purge removes state
+        run: |
+          sudo apt-get purge -y opspulse
+          if systemctl is-active --quiet opspulse; then exit 1; fi
+          test ! -e /var/lib/opspulse && test ! -e /etc/opspulse && test ! -e /usr/lib/opspulse
+      - name: Logs
+        if: failure()
+        run: sudo journalctl -u opspulse --no-pager | tail -100
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opspulse-deb-${{ matrix.os }}
+          path: dist-deb/opspulse_*.deb
